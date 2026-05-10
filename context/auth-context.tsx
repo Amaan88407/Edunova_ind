@@ -438,8 +438,48 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         }
       }
 
+      // -------------------------------------------------------------------
+      // "Database error saving new user" recovery.
+      //
+      // Supabase Auth wraps any failure in the post-signUp database hook
+      // (triggers, RLS, downstream tables) into this generic message. In
+      // many cases the auth.users row was actually persisted before the
+      // hook failed — login already works for the same credentials. Treat
+      // this carefully: try to log the user in immediately to detect
+      // success, and rely on /api/create-profile (idempotent upsert) to
+      // heal the profile row.
+      // -------------------------------------------------------------------
+      const looksDbHookFailure = (err: any) => {
+        if (!err) return false
+        const m = (err.message || "").toLowerCase()
+        return (
+          m.includes("error saving new user") ||
+          m.includes("database error saving") ||
+          m.includes("unexpected_failure")
+        )
+      }
+
+      if (error && looksDbHookFailure(error) && !looksDuplicate(error)) {
+        console.warn("[signup] DB hook failure detected; probing whether auth row was persisted…")
+        try {
+          const probe = await supabase.auth.signInWithPassword({
+            email: normalizedEmail,
+            password,
+          })
+          if (probe.data?.user && !probe.error) {
+            console.log("[signup] auth row exists despite hook error — treating as success")
+            data = probe.data as any
+            error = null
+          } else {
+            console.warn("[signup] probe sign-in failed:", probe.error?.message)
+          }
+        } catch (probeErr) {
+          console.error("[signup] probe sign-in threw:", probeErr)
+        }
+      }
+
       if (error) {
-        console.error("Supabase signup error:", error)
+        console.error("[signup] Supabase signup error:", error)
         if (looksDuplicate(error)) {
           throw new Error("This email is already registered.")
         }
@@ -454,14 +494,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
 
       // If the user got an immediate session (email confirmation disabled),
-      // create their profile via the server-side API route.
+      // create their profile via the server-side API route. The API uses an
+      // idempotent upsert so retries / concurrent /auth/callback calls are
+      // safe. If this step fails we DO NOT surface an error to the UI —
+      // the next successful login (or /auth/callback) will heal the profile.
       if (data.session && data.user) {
-        try {
+        const callCreateProfile = async () => {
           const res = await fetch("/api/create-profile", {
             method: "POST",
             headers: {
               "Content-Type": "application/json",
-              "Authorization": `Bearer ${data.session.access_token}`
+              "Authorization": `Bearer ${data.session!.access_token}`,
             },
             body: JSON.stringify({
               role: normalizedRole,
@@ -471,12 +514,34 @@ export function AuthProvider({ children }: { children: ReactNode }) {
               city: payload.city || "",
             }),
           })
-          if (!res.ok) {
-            const body = await res.json().catch(() => ({}))
-            console.error("Profile creation API failed:", body.error)
+          return res
+        }
+
+        try {
+          let res = await callCreateProfile()
+          if (!res.ok && res.status >= 500) {
+            // Transient server error — one retry after a short backoff.
+            await new Promise((r) => setTimeout(r, 600))
+            res = await callCreateProfile()
           }
-        } catch (apiErr) {
-          console.error("Could not reach create-profile API:", apiErr)
+          if (res.ok) {
+            console.log("[signup] profile created/upserted")
+          } else {
+            const body = await res.json().catch(() => ({}))
+            // Only conflict (409) is interesting; surface it. Everything
+            // else is logged and silently deferred to first login.
+            if (res.status === 409 && body?.error) {
+              throw new Error(body.error)
+            }
+            console.warn("[signup] profile creation deferred:", body.error || res.status)
+          }
+        } catch (apiErr: any) {
+          // Network / unexpected error — DO NOT fail the signup; the auth
+          // user exists, profile heal will happen on first login.
+          if (apiErr instanceof Error && apiErr.message?.includes("already linked")) {
+            throw apiErr
+          }
+          console.warn("[signup] could not reach create-profile API; will heal on login:", apiErr?.message)
         }
       }
       // If no session (email confirmation required), the /auth/callback route

@@ -127,6 +127,21 @@ export function humanizeAuthError(err: any): FriendlyAuthError {
     return { message: "Please choose a stronger password.", kind: "weak_password", retryAfterSeconds: 0 }
   }
 
+  // Supabase wraps any failure in the post-signUp database hook (triggers,
+  // RLS, downstream tables) into this generic message. Show a friendly
+  // fallback rather than the raw database error.
+  if (
+    lower.includes("error saving new user") ||
+    lower.includes("database error saving") ||
+    lower.includes("unexpected_failure")
+  ) {
+    return {
+      message: "We couldn't finish setting up your account. Please try logging in — if it doesn't work, try again in a moment.",
+      kind: "unknown",
+      retryAfterSeconds: 0,
+    }
+  }
+
   // Fall-through — keep the original text if it already looks friendly.
   if (message && message.length < 160) {
     return { message, kind: "unknown", retryAfterSeconds: 0 }

@@ -48,6 +48,16 @@ function ResetPasswordInner() {
         const code = params.get("code")
         const errParam = params.get("error_description") || params.get("error")
 
+        // Dev-only visual preview: lets QA see the new-password form without
+        // a real recovery email. NEVER active in production builds.
+        if (
+          process.env.NODE_ENV !== "production" &&
+          params.get("preview") === "1"
+        ) {
+          if (!cancelled) setPhase("ready")
+          return
+        }
+
         if (errParam) {
           if (!cancelled) {
             setLinkError(errParam)

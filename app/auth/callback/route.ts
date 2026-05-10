@@ -72,15 +72,26 @@ export async function GET(request: Request) {
         const roleFromMeta = normalizeRole(meta.role)
 
         if (!existingProfile) {
-          await profileClient.from("profiles").insert({
-            id: authUser.id,
-            email: authUser.email || "",
-            role: roleFromMeta,
-            name: meta.name || "",
-            phone: meta.phone || "",
-            city: meta.city || "",
-          })
-          console.log("[auth/callback] Profile created with role:", roleFromMeta)
+          // Idempotent upsert — if /api/create-profile or another callback
+          // raced us, the row already exists and this becomes a no-op.
+          const { error: upsertErr } = await profileClient
+            .from("profiles")
+            .upsert(
+              {
+                id: authUser.id,
+                email: authUser.email || "",
+                role: roleFromMeta,
+                name: meta.name || "",
+                phone: meta.phone || "",
+                city: meta.city || "",
+              },
+              { onConflict: "id", ignoreDuplicates: true }
+            )
+          if (upsertErr) {
+            console.error("[auth/callback] Profile upsert failed:", upsertErr.message)
+          } else {
+            console.log("[auth/callback] Profile created/upserted with role:", roleFromMeta)
+          }
         } else {
           console.log("[auth/callback] Existing profile found; role preserved:", existingProfile.role)
         }

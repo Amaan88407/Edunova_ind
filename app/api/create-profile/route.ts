@@ -68,9 +68,9 @@ export async function POST(request: Request) {
       .eq("id", user.id)
       .maybeSingle()
 
-    // Role is immutable after first profile creation.
+    // Role is immutable after first profile creation — never overwrite.
     if (existingProfile) {
-      console.log("[create-profile] Existing profile detected; preserving role:", existingProfile.role)
+      console.log("[create-profile] Profile already exists; preserving role:", existingProfile.role)
       return NextResponse.json({ success: true, skipped: true })
     }
 
@@ -90,23 +90,39 @@ export async function POST(request: Request) {
       }
     }
 
+    // Use upsert (onConflict: id) so concurrent requests racing for the
+    // same auth user — e.g. /auth/callback and the post-signup client call
+    // both firing — never produce a duplicate-key 23505. The first one
+    // wins, the second becomes a no-op.
     const { error: profileInsertError } = await authClient
       .from("profiles")
-      .insert({
-        id: user.id,
-        email: email || user.email || "",
-        role: normalizedRole,
-        name: name || "",
-        phone: cleanPhone,
-        city: city || "",
-      })
+      .upsert(
+        {
+          id: user.id,
+          email: email || user.email || "",
+          role: normalizedRole,
+          name: name || "",
+          phone: cleanPhone,
+          city: city || "",
+        },
+        { onConflict: "id", ignoreDuplicates: true }
+      )
 
     if (profileInsertError) {
-      console.error("Profile insert failed:", profileInsertError)
+      console.error("[create-profile] Upsert failed:", profileInsertError)
       // Translate unique-constraint violations into clean messages.
       const code = (profileInsertError as any).code
       const msg = (profileInsertError.message || "").toLowerCase()
       if (code === "23505" || msg.includes("duplicate")) {
+        // Race winner already inserted the row — verify and treat as success.
+        const { data: nowExists } = await authClient
+          .from("profiles")
+          .select("id")
+          .eq("id", user.id)
+          .maybeSingle()
+        if (nowExists) {
+          return NextResponse.json({ success: true, racedOk: true })
+        }
         if (msg.includes("phone")) {
           return NextResponse.json(
             { error: "Phone number already linked to another account." },
@@ -123,7 +139,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: profileInsertError.message }, { status: 500 })
     }
 
-    console.log("[create-profile] Profile created for:", user.email, "role:", normalizedRole)
+    console.log("[create-profile] Profile created:", { email: user.email, role: normalizedRole })
     return NextResponse.json({ success: true })
   } catch (err: any) {
     console.error("Error in /api/create-profile:", err)
