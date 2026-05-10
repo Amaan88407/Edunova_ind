@@ -1,0 +1,363 @@
+"use client"
+
+import { createContext, useContext, useState, useCallback, useEffect, type ReactNode } from "react"
+import { useRouter } from "next/navigation"
+import { supabase } from "@/lib/supabase"
+
+type Role = "parent" | "teacher"
+type VerificationStatus = "none" | "pending" | "approved" | "rejected"
+type PlanId = "free" | "badge" | "top3" | "spotlight" | "basic" | "premium" | "premium-annual"
+
+export interface User {
+  name: string
+  email: string
+  phone: string
+  city: string
+  role: Role
+  isVerified: boolean
+  verificationStatus: VerificationStatus
+  joinedDate: string
+  profilePhoto: string | null
+  activePlan: PlanId
+  totalViews: number
+  notifications: Notification[]
+  profileCompletion: number
+  teacherSubjects?: string[]
+  teacherClasses?: string[]
+  teachingMode?: string
+  teacherExperience?: string
+  teacherFees?: string
+  teacherDescription?: string
+  savedTutors?: number[]
+}
+
+export interface Notification {
+  id: string
+  title: string
+  message: string
+  type: "info" | "success" | "warning"
+  read: boolean
+  date: string
+}
+
+interface SignupData {
+  name: string
+  email: string
+  password: string
+  phone: string
+  city: string
+  role: Role
+}
+
+interface AuthContextType {
+  user: User | null
+  isLoggedIn: boolean
+  isLoading: boolean
+  login: (email: string, password: string, redirectTo?: string) => Promise<{ error: string | null }>
+  signup: (data: SignupData, redirectTo?: string) => Promise<{ error: string | null }>
+  loginExisting: (user: Partial<User> & { name: string; email: string; phone: string; city: string; role: Role }, redirectTo?: string) => void
+  logout: () => void
+  updateUser: (data: Partial<User>) => void
+  submitVerification: () => void
+  selectPlan: (planId: PlanId) => void
+  toggleSaveTutor: (tutorId: number) => void
+  isTutorSaved: (tutorId: number) => boolean
+}
+
+const AuthContext = createContext<AuthContextType | undefined>(undefined)
+
+function calculateCompletion(user: User): number {
+  let score = 0
+  const total = 6
+  if (user.name) score++
+  if (user.email) score++
+  if (user.phone) score++
+  if (user.city) score++
+  if (user.profilePhoto) score++
+  if (user.isVerified) score++
+  return Math.round((score / total) * 100)
+}
+
+function createDefaultUser(
+  data: Partial<User> & { name: string; email: string; phone: string; city: string; role: Role }
+): User {
+  const base: User = {
+    name: data.name,
+    email: data.email,
+    phone: data.phone,
+    city: data.city,
+    role: data.role,
+    isVerified: data.isVerified ?? false,
+    verificationStatus: data.verificationStatus ?? "none",
+    joinedDate: data.joinedDate ?? new Date().toISOString(),
+    profilePhoto: data.profilePhoto ?? null,
+    activePlan: data.activePlan ?? (data.role === "parent" ? "basic" : "free"),
+    totalViews: data.totalViews ?? 0,
+    notifications: data.notifications ?? [
+      {
+        id: "1",
+        title: "Welcome to EduNova India!",
+        message: "Complete your profile to get the most out of our platform.",
+        type: "info",
+        read: false,
+        date: new Date().toISOString(),
+      },
+    ],
+    profileCompletion: 0,
+    savedTutors: data.savedTutors ?? [],
+  }
+  base.profileCompletion = calculateCompletion(base)
+  return base
+}
+
+export function AuthProvider({ children }: { children: ReactNode }) {
+  const [user, setUserState] = useState<User | null>(null)
+  const [isLoading, setIsLoading] = useState(true)
+  const router = useRouter()
+
+  useEffect(() => {
+    const loadSession = async () => {
+      try {
+        const { data: { session } } = await supabase.auth.getSession()
+        if (session?.user) {
+          const { data: profile } = await supabase
+            .from("profiles")
+            .select("*")
+            .eq("id", session.user.id)
+            .single()
+          if (profile) {
+            const loadedUser = createDefaultUser({
+              name: profile.name,
+              email: profile.email,
+              phone: profile.phone ?? "",
+              city: profile.city ?? "",
+              role: profile.role as Role,
+            })
+            setUserState(loadedUser)
+          }
+        }
+      } catch {
+        // ignore
+      }
+      setIsLoading(false)
+    }
+
+    loadSession()
+
+    const { data: { subscription } } = supabase.auth.onAuthStateChange(async (event) => {
+      if (event === "SIGNED_OUT") {
+        setUserState(null)
+      }
+    })
+
+    return () => subscription.unsubscribe()
+  }, [])
+
+  const signup = useCallback(async (data: SignupData, redirectTo?: string) => {
+    try {
+      const { data: authData, error } = await supabase.auth.signUp({
+        email: data.email,
+        password: data.password,
+        options: {
+          data: {
+            name: data.name,
+            role: data.role,
+            phone: data.phone,
+            city: data.city,
+          },
+        },
+      })
+
+      if (error) return { error: error.message }
+
+      if (authData.user) {
+        await supabase.from("profiles").insert({
+          id: authData.user.id,
+          name: data.name,
+          email: data.email,
+          phone: data.phone,
+          city: data.city,
+          role: data.role,
+        })
+
+        const newUser = createDefaultUser({
+          name: data.name,
+          email: data.email,
+          phone: data.phone,
+          city: data.city,
+          role: data.role,
+        })
+        setUserState(newUser)
+
+        if (redirectTo) {
+          router.push(redirectTo)
+        } else if (data.role === "parent") {
+          router.push("/dashboard-parent")
+        } else {
+          router.push("/verify-account")
+        }
+      }
+
+      return { error: null }
+    } catch {
+      return { error: "Something went wrong. Please try again." }
+    }
+  }, [router])
+
+  const login = useCallback(async (email: string, password: string, redirectTo?: string) => {
+    try {
+      const { data: authData, error } = await supabase.auth.signInWithPassword({
+        email,
+        password,
+      })
+
+      if (error) return { error: error.message }
+
+      if (authData.user) {
+        const { data: profile } = await supabase
+          .from("profiles")
+          .select("*")
+          .eq("id", authData.user.id)
+          .single()
+
+        if (profile) {
+          const loadedUser = createDefaultUser({
+            name: profile.name,
+            email: profile.email,
+            phone: profile.phone ?? "",
+            city: profile.city ?? "",
+            role: profile.role as Role,
+          })
+          setUserState(loadedUser)
+
+          if (redirectTo) {
+            router.push(redirectTo)
+          } else if (profile.role === "parent") {
+            router.push("/dashboard-parent")
+          } else {
+            router.push("/dashboard-teacher")
+          }
+        }
+      }
+
+      return { error: null }
+    } catch {
+      return { error: "Something went wrong. Please try again." }
+    }
+  }, [router])
+
+  const loginExisting = useCallback(
+    (userData: Partial<User> & { name: string; email: string; phone: string; city: string; role: Role }, redirectTo?: string) => {
+      const newUser = createDefaultUser({ ...userData, isVerified: true, verificationStatus: "approved" })
+      newUser.totalViews = Math.floor(Math.random() * 100) + 10
+      setUserState(newUser)
+      if (redirectTo) {
+        router.push(redirectTo)
+      } else {
+        router.push("/")
+      }
+    },
+    [router]
+  )
+
+  const logout = useCallback(async () => {
+    await supabase.auth.signOut()
+    setUserState(null)
+    router.push("/")
+  }, [router])
+
+  const updateUser = useCallback((data: Partial<User>) => {
+    setUserState((prev) => {
+      if (!prev) return prev
+      const updated = { ...prev, ...data }
+      updated.profileCompletion = calculateCompletion(updated)
+      return updated
+    })
+  }, [])
+
+  const submitVerification = useCallback(() => {
+    setUserState((prev) => {
+      if (!prev) return prev
+      return {
+        ...prev,
+        verificationStatus: "pending" as VerificationStatus,
+        notifications: [
+          ...prev.notifications,
+          {
+            id: Date.now().toString(),
+            title: "Verification Submitted",
+            message: "Your documents are under review. We'll notify you within 24-48 hours.",
+            type: "success" as const,
+            read: false,
+            date: new Date().toISOString(),
+          },
+        ],
+      }
+    })
+  }, [])
+
+  const selectPlan = useCallback((planId: PlanId) => {
+    setUserState((prev) => {
+      if (!prev) return prev
+      return {
+        ...prev,
+        activePlan: planId,
+        notifications: [
+          ...prev.notifications,
+          {
+            id: Date.now().toString(),
+            title: "Plan Updated",
+            message: `Your plan has been changed to ${planId}. Enjoy the new features!`,
+            type: "success" as const,
+            read: false,
+            date: new Date().toISOString(),
+          },
+        ],
+      }
+    })
+  }, [])
+
+  const toggleSaveTutor = useCallback((tutorId: number) => {
+    setUserState((prev) => {
+      if (!prev || prev.role !== "parent") return prev
+      const current = prev.savedTutors ?? []
+      const updated = current.includes(tutorId)
+        ? current.filter((id) => id !== tutorId)
+        : [...current, tutorId]
+      return { ...prev, savedTutors: updated }
+    })
+  }, [])
+
+  const isTutorSaved = useCallback((tutorId: number): boolean => {
+    return user?.savedTutors?.includes(tutorId) ?? false
+  }, [user?.savedTutors])
+
+  return (
+    <AuthContext.Provider
+      value={{
+        user,
+        isLoggedIn: !!user,
+        isLoading,
+        login,
+        signup,
+        loginExisting,
+        logout,
+        updateUser,
+        submitVerification,
+        selectPlan,
+        toggleSaveTutor,
+        isTutorSaved,
+      }}
+    >
+      {children}
+    </AuthContext.Provider>
+  )
+}
+
+export function useAuth() {
+  const context = useContext(AuthContext)
+  if (context === undefined) {
+    throw new Error("useAuth must be used within an AuthProvider")
+  }
+  return context
+}
