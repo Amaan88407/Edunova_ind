@@ -3,6 +3,8 @@
 import { createContext, useContext, useState, useCallback, useEffect, useRef, type ReactNode } from "react"
 import { useRouter } from "next/navigation"
 import { createClient } from "@/utils/supabase/client"
+import { humanizeAuthError } from "@/lib/auth-errors"
+import { siteUrl } from "@/lib/site-url"
 
 type Role = "teacher" | "student" | "parent" | "tutor"
 type VerificationStatus = "none" | "pending" | "approved" | "rejected"
@@ -47,9 +49,9 @@ interface AuthContextType {
   user: User | null
   isLoggedIn: boolean
   isLoading: boolean
-  signup: (email: string, password: string, role: string, payload?: any) => Promise<{ error: string | null, needsEmailVerification?: boolean, redirectPath?: string }>
-  login: (email: string, password: string, allowedRoles?: string[], remember?: boolean) => Promise<{ error: string | null, role?: string, isTutor?: boolean, redirectPath?: string }>
-  resetPassword: (email: string) => Promise<{ error: string | null }>
+  signup: (email: string, password: string, role: string, payload?: any) => Promise<{ error: string | null, errorKind?: string, retryAfterSeconds?: number, needsEmailVerification?: boolean, redirectPath?: string }>
+  login: (email: string, password: string, allowedRoles?: string[], remember?: boolean) => Promise<{ error: string | null, errorKind?: string, retryAfterSeconds?: number, role?: string, isTutor?: boolean, redirectPath?: string }>
+  resetPassword: (email: string) => Promise<{ error: string | null, errorKind?: string, retryAfterSeconds?: number }>
   logout: () => Promise<void>
   updateUser: (data: Partial<User>) => void
   submitVerification: () => Promise<void>
@@ -114,10 +116,13 @@ function calculateCompletion(user: User): number {
 }
 
 function createDefaultUser(
-  data: { id: string; name: string; email: string; phone: string; city: string; role: string; tutorData?: any }
+  data: { id: string; name: string; email: string; phone: string; city: string; role: string; tutorData?: any; avatar?: string | null }
 ): User {
   const guessedVerificationStatus = data.tutorData?.verification_status || "none"
   const effectiveRole = data.tutorData ? "teacher" : normalizeRole(data.role)
+  // Prefer the explicit profile avatar; fall back to the tutor row avatar if
+  // present so freshly-onboarded tutors see their photo immediately.
+  const resolvedPhoto = data.avatar ?? data.tutorData?.avatar ?? null
   const base: User = {
     id: data.id,
     name: data.name,
@@ -129,7 +134,7 @@ function createDefaultUser(
     isVerified: data.tutorData?.verified === true,
     verificationStatus: guessedVerificationStatus === "approved" ? "approved" : guessedVerificationStatus === "pending" ? "pending" : guessedVerificationStatus === "rejected" ? "rejected" : "none",
     joinedDate: new Date().toISOString(),
-    profilePhoto: null,
+    profilePhoto: resolvedPhoto,
     activePlan: effectiveRole === "parent" ? "basic" : "free",
     totalViews: 0,
     notifications: [
@@ -231,6 +236,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
               city: meta.city || "",
               role: "teacher",
               tutorData: tutorRecord,
+              avatar: tutorRecord.avatar || null,
             })
             if (mounted) {
               console.log("✅ [auth] Profile missing but tutor exists; preserving tutor role")
@@ -261,6 +267,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           city: profile.city || "",
           role: getEffectiveRole(profile.role, tutorRecord || null, authUser.user_metadata?.role || null),
           tutorData: tutorRecord || null,
+          avatar: profile.avatar || tutorRecord?.avatar || null,
         })
 
         if (mounted) setUserState(loadedUser)
@@ -363,9 +370,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const signup = useCallback(async (email: string, password: string, role: string, payload: any = {}) => {
     try {
       const normalizedRole = normalizeRole(role)
-      const callbackUrl = typeof window !== "undefined"
-        ? `${window.location.origin}/auth/callback`
-        : "/auth/callback"
+      const callbackUrl = siteUrl("/auth/callback")
+
+      const normalizedEmail = (email || "").trim().toLowerCase()
 
       if (payload.phone) {
         const cleanPhone = payload.phone.replace(/\D+/g, '')
@@ -376,20 +383,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             .eq("phone", cleanPhone)
             .maybeSingle()
           if (existingPhone) {
-            throw new Error("Phone number already linked to another account.")
+            throw new Error("This phone number is already registered.")
           }
         }
       }
 
-      const { data, error } = await supabase.auth.signUp({
-        email,
+      const performSignUp = () => supabase.auth.signUp({
+        email: normalizedEmail,
         password,
         options: {
           emailRedirectTo: callbackUrl,
           // Store profile data in metadata so callback can create profile
           data: {
             role: normalizedRole,
-            email,
+            email: normalizedEmail,
             name: payload.name || "",
             phone: payload.phone || "",
             city: payload.city || "",
@@ -397,19 +404,44 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         },
       })
 
+      let { data, error } = await performSignUp()
+
+      // If Supabase reports the email is already registered, the row may
+      // be an orphan (admin deleted from `profiles` but auth.users still
+      // has it). Try to reclaim it server-side and retry once.
+      const looksDuplicate = (err: any) => {
+        if (!err) return false
+        const m = (err.message || "").toLowerCase()
+        const s = (err as any)?.status
+        return s === 422 || m.includes("already registered") || m.includes("already been registered") || m.includes("user already") || m.includes("duplicate") || m.includes("email_exists")
+      }
+
+      const looksDuplicateNoErr = (resp: any) => {
+        return resp?.user && Array.isArray(resp.user.identities) && resp.user.identities.length === 0
+      }
+
+      if (looksDuplicate(error) || looksDuplicateNoErr(data)) {
+        try {
+          const reclaim = await fetch("/api/auth/reclaim-orphan", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ email: normalizedEmail }),
+          })
+          const json = await reclaim.json().catch(() => ({}))
+          if (json?.reclaimed) {
+            const retry = await performSignUp()
+            data = retry.data
+            error = retry.error
+          }
+        } catch (reclaimErr) {
+          console.error("[signup] reclaim attempt failed:", reclaimErr)
+        }
+      }
+
       if (error) {
         console.error("Supabase signup error:", error)
-        const msg = (error.message || "").toLowerCase()
-        const status = (error as any)?.status
-        if (
-          status === 422 ||
-          msg.includes("already registered") ||
-          msg.includes("already been registered") ||
-          msg.includes("user already") ||
-          msg.includes("duplicate") ||
-          msg.includes("email_exists")
-        ) {
-          throw new Error("This email is already registered. Please log in instead.")
+        if (looksDuplicate(error)) {
+          throw new Error("This email is already registered.")
         }
         throw error
       }
@@ -417,8 +449,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // Supabase enumeration-protection: when an email already exists with a
       // confirmed account, signUp returns no error but the returned user has
       // an empty identities array. Treat that as a duplicate.
-      if (data.user && Array.isArray((data.user as any).identities) && (data.user as any).identities.length === 0) {
-        throw new Error("This email is already registered. Please log in instead.")
+      if (looksDuplicateNoErr(data)) {
+        throw new Error("This email is already registered.")
       }
 
       // If the user got an immediate session (email confirmation disabled),
@@ -433,7 +465,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             },
             body: JSON.stringify({
               role: normalizedRole,
-              email,
+              email: normalizedEmail,
               name: payload.name || "",
               phone: payload.phone || "",
               city: payload.city || "",
@@ -457,7 +489,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
     } catch (err: any) {
       console.error("Signup failed:", err)
-      return { error: err.message || "An unexpected error occurred" }
+      const friendly = humanizeAuthError(err)
+      return { error: friendly.message, errorKind: friendly.kind, retryAfterSeconds: friendly.retryAfterSeconds }
     }
   }, [])
 
@@ -564,6 +597,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         city: effectiveProfile.city || meta.city || "",
         role: resolvedRole,
         tutorData: tutorRecord || null,
+        avatar: (profile as any)?.avatar || tutorRecord?.avatar || null,
       })
 
       if (!profile && !tutorRecord) {
@@ -587,7 +621,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         localStorage.removeItem('edunova-remember-email')
         localStorage.removeItem('edunova-remember-me')
       }
-      return { error: err.message || "Something went wrong. Please try again." }
+      const friendly = humanizeAuthError(err)
+      return { error: friendly.message, errorKind: friendly.kind, retryAfterSeconds: friendly.retryAfterSeconds }
     }
   }, [])
 
@@ -610,14 +645,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const resetPassword = useCallback(async (email: string) => {
     try {
-      const redirectTo = typeof window !== "undefined"
-        ? `${window.location.origin}/reset-password`
-        : "/reset-password"
+      const redirectTo = siteUrl("/reset-password")
       const { error } = await supabase.auth.resetPasswordForEmail(email, { redirectTo })
       if (error) throw error
       return { error: null }
     } catch (err: any) {
-      return { error: err.message || "Failed to send reset email" }
+      const friendly = humanizeAuthError(err)
+      return { error: friendly.message, errorKind: friendly.kind, retryAfterSeconds: friendly.retryAfterSeconds }
     }
   }, [])
 

@@ -18,7 +18,9 @@ import {
   sanitizeDigits,
   focusFirst,
   checkAvailability,
+  reclaimOrphanEmail,
 } from "@/lib/validation"
+import { useCooldown, formatCooldown } from "@/lib/auth-errors"
 import { PasswordHints } from "@/components/password-hints"
 import { RequiredMark, FieldHint, DisabledReason } from "@/components/form-helpers"
 
@@ -47,6 +49,7 @@ function SignupParentContent() {
   const [errors, setErrors] = useState<FormErrors>({})
   const [touched, setTouched] = useState<Record<string, boolean>>({})
   const { user, isLoggedIn, isLoading: isAuthLoading } = useAuth()
+  const [cooldown, startCooldown] = useCooldown()
 
   useEffect(() => {
     if (!loading && !isAuthLoading && isLoggedIn && user?.role) {
@@ -111,6 +114,7 @@ function SignupParentContent() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
+    if (loading || cooldown > 0) return
     const errs = validate()
     setErrors(errs)
     setTouched({ name: true, phone: true, city: true, email: true, password: true })
@@ -125,8 +129,17 @@ function SignupParentContent() {
     // Pre-flight duplicate check.
     const avail = await checkAvailability({ email: cleanEmail, phone: cleanPhone })
     const dupErrs: FormErrors = {}
-    if (avail.emailAvailable === false) dupErrs.email = "This email is already registered. Please log in instead."
-    if (avail.phoneAvailable === false) dupErrs.phone = "Phone number already linked to another account."
+    if (avail.emailAvailable === false) {
+      if (avail.emailOrphan) {
+        const reclaimed = await reclaimOrphanEmail(cleanEmail)
+        if (!reclaimed) {
+          dupErrs.email = "This email is already registered."
+        }
+      } else {
+        dupErrs.email = "This email is already registered."
+      }
+    }
+    if (avail.phoneAvailable === false) dupErrs.phone = "This phone number is already registered."
     if (Object.keys(dupErrs).length > 0) {
       setErrors((prev) => ({ ...prev, ...dupErrs }))
       focusFirst([dupErrs.email ? "#email" : "", dupErrs.phone ? "#phone" : ""].filter(Boolean))
@@ -137,7 +150,7 @@ function SignupParentContent() {
       setLoading(true)
       setServerError("")
 
-      const { error, needsEmailVerification, redirectPath } = await signup(cleanEmail, password, accountRole, {
+      const { error, errorKind, retryAfterSeconds, needsEmailVerification, redirectPath } = await signup(cleanEmail, password, accountRole, {
         name: sanitizeText(name),
         phone: cleanPhone,
         city: sanitizeText(city)
@@ -151,6 +164,9 @@ function SignupParentContent() {
         } else if (lower.includes("phone")) {
           setErrors((prev) => ({ ...prev, phone: error }))
           focusFirst(["#phone"])
+        }
+        if (errorKind === "rate_limit" && retryAfterSeconds) {
+          startCooldown(retryAfterSeconds)
         }
         setServerError(error)
         toast.error("Signup failed", { description: error })
@@ -315,10 +331,10 @@ function SignupParentContent() {
               }
             />
 
-            <button type="submit" disabled={!isValid || loading}
+            <button type="submit" disabled={!isValid || loading || cooldown > 0}
               className="mt-2 flex items-center justify-center gap-2 rounded-xl bg-primary px-4 py-3 text-sm font-semibold text-primary-foreground transition-all hover:bg-primary/90 hover:shadow-md active:scale-[0.98] disabled:pointer-events-none disabled:opacity-50">
               {(loading || isAuthLoading) && <Loader2 className="h-4 w-4 animate-spin" />}
-              {loading ? "Creating account..." : "Create Account"}
+              {loading ? "Creating account..." : cooldown > 0 ? `Try again in ${formatCooldown(cooldown)}` : "Create Account"}
             </button>
           </form>
 

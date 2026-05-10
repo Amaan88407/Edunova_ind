@@ -6,6 +6,7 @@ import { GraduationCap, Loader2, Mail, ArrowLeft, CheckCircle2, ShieldCheck } fr
 import { useAuth } from "@/context/auth-context"
 import { toast } from "sonner"
 import { validateEmail, sanitizeEmail } from "@/lib/validation"
+import { useCooldown, formatCooldown } from "@/lib/auth-errors"
 
 export default function ForgotPasswordPage() {
   const [email, setEmail] = useState("")
@@ -14,6 +15,7 @@ export default function ForgotPasswordPage() {
   const [error, setError] = useState("")
   const [touched, setTouched] = useState(false)
   const { resetPassword } = useAuth()
+  const [cooldown, startCooldown] = useCooldown()
 
   function validate() {
     return validateEmail(email) ?? ""
@@ -23,6 +25,7 @@ export default function ForgotPasswordPage() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
+    if (loading || cooldown > 0) return
     setTouched(true)
     const err = validate()
     setError(err)
@@ -31,14 +34,20 @@ export default function ForgotPasswordPage() {
     setLoading(true)
     
     try {
-      const { error: resetError } = await resetPassword(sanitizeEmail(email))
+      const { error: resetError, errorKind, retryAfterSeconds } = await resetPassword(sanitizeEmail(email))
       
       if (resetError) {
+        setError(resetError)
         toast.error("Failed to send reset link", { description: resetError })
+        if (errorKind === "rate_limit" && retryAfterSeconds) {
+          startCooldown(retryAfterSeconds)
+        }
         return
       }
       
       setSent(true)
+      // Prevent immediate re-sends to avoid hitting Supabase email rate limits.
+      startCooldown(60)
     } catch (err: any) {
       console.error("Forgot password error:", err)
       toast.error("An error occurred", { description: err.message })
@@ -125,11 +134,11 @@ export default function ForgotPasswordPage() {
 
             <button
               type="submit"
-              disabled={!isValid || loading}
+              disabled={!isValid || loading || cooldown > 0}
               className="flex items-center justify-center gap-2 rounded-xl bg-primary px-4 py-3 text-sm font-semibold text-primary-foreground transition-all hover:bg-primary/90 hover:shadow-md active:scale-[0.98] disabled:pointer-events-none disabled:opacity-50"
             >
               {loading && <Loader2 className="h-4 w-4 animate-spin" />}
-              {loading ? "Sending..." : "Send Reset Link"}
+              {loading ? "Sending..." : cooldown > 0 ? `Try again in ${formatCooldown(cooldown)}` : "Send Reset Link"}
             </button>
           </form>
 

@@ -12,6 +12,17 @@ function normalizeRole(role?: string | null): "parent" | "teacher" {
 export async function GET(request: Request) {
   const requestUrl = new URL(request.url)
   const code = requestUrl.searchParams.get('code')
+  const type = requestUrl.searchParams.get('type')
+  const next = requestUrl.searchParams.get('next')
+
+  // Password recovery links arrive here as ?code=...&type=recovery — we MUST
+  // forward the code to /reset-password where the client exchanges it for a
+  // short-lived recovery session before allowing a password update.
+  if (code && type === 'recovery') {
+    const target = new URL('/reset-password', requestUrl.origin)
+    target.searchParams.set('code', code)
+    return NextResponse.redirect(target)
+  }
 
   if (code) {
     try {
@@ -20,7 +31,7 @@ export async function GET(request: Request) {
 
       if (error) {
         console.error("Error exchanging code for session:", error)
-        return NextResponse.redirect(requestUrl.origin + '/login-parent?error=verification_failed')
+        return NextResponse.redirect(requestUrl.origin + '/login?error=verification_failed')
       }
 
       const authUser = data.session?.user
@@ -83,6 +94,15 @@ export async function GET(request: Request) {
 
         const role = existingProfile?.role || roleFromMeta
 
+        // Email verification flow → land on a clean confirmation page that
+        // shows "Email verified" and links to login. We deliberately sign
+        // the user out of this server response so they explicitly log in
+        // with their (verified) credentials, matching production norms.
+        if (type === 'signup' || type === 'email' || next === '/verify-email-success') {
+          await supabase.auth.signOut().catch(() => {})
+          return NextResponse.redirect(requestUrl.origin + '/verify-email-success')
+        }
+
         if (tutor || role === "teacher" || role === "tutor") {
           return NextResponse.redirect(requestUrl.origin + '/tutor-dashboard')
         }
@@ -91,9 +111,9 @@ export async function GET(request: Request) {
       return NextResponse.redirect(requestUrl.origin + '/dashboard-parent')
     } catch (error) {
       console.error("Unexpected error in auth callback:", error)
-      return NextResponse.redirect(requestUrl.origin + '/login-parent?error=verification_failed')
+      return NextResponse.redirect(requestUrl.origin + '/login?error=verification_failed')
     }
   }
 
-  return NextResponse.redirect(requestUrl.origin + '/login-parent?error=missing_code')
+  return NextResponse.redirect(requestUrl.origin + '/login?error=missing_code')
 }

@@ -46,10 +46,11 @@ export async function POST(request: Request) {
     return NextResponse.json({ available: true, checked: false })
   }
 
-  const result: { emailAvailable?: boolean; phoneAvailable?: boolean } = {}
+  const result: { emailAvailable?: boolean; phoneAvailable?: boolean; emailOrphan?: boolean } = {}
 
   if (email) {
     let emailTaken = false
+    let emailOrphan = false
 
     // Check the profiles table first (covers all users with completed profiles).
     const { data: profileRow } = await admin
@@ -69,8 +70,13 @@ export async function POST(request: Request) {
           page: 1,
           perPage: 200,
         })
-        if (list?.users?.some((u: any) => (u.email || "").toLowerCase() === email)) {
+        const match = list?.users?.find((u: any) => (u.email || "").toLowerCase() === email)
+        if (match) {
+          // Auth row exists but no profile row was found above → orphaned
+          // (likely admin-deleted from the profiles table). Surface this
+          // separately so the signup page can offer to reclaim it.
           emailTaken = true
+          emailOrphan = true
         }
       } catch {
         // ignore — profiles check above is the primary signal
@@ -78,6 +84,7 @@ export async function POST(request: Request) {
     }
 
     result.emailAvailable = !emailTaken
+    result.emailOrphan = emailOrphan
   }
 
   if (phone) {

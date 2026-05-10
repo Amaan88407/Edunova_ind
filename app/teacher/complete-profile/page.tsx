@@ -106,10 +106,17 @@ export default function CompleteProfilePage() {
     try {
       let avatarUrl = photoUrl
       if (photoFile) {
-        const path = `${user.id}/${Date.now()}_avatar`
-        const { error: uploadError } = await supabase.storage.from("avatars").upload(path, photoFile)
+        const ext = (photoFile.name.split(".").pop() || "jpg").toLowerCase()
+        const path = `${user.id}/avatar-${Date.now()}.${ext}`
+        const { error: uploadError } = await supabase.storage
+          .from("profile-images")
+          .upload(path, photoFile, {
+            contentType: photoFile.type || "image/jpeg",
+            cacheControl: "3600",
+            upsert: false,
+          })
         if (!uploadError) {
-          const { data } = supabase.storage.from("avatars").getPublicUrl(path)
+          const { data } = supabase.storage.from("profile-images").getPublicUrl(path)
           avatarUrl = data.publicUrl
         }
       }

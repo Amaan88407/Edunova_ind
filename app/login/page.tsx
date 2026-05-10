@@ -7,6 +7,7 @@ import { useAuth } from "@/context/auth-context"
 import { Eye, EyeOff, LogIn, Loader2, ShieldCheck } from "lucide-react"
 import { toast } from "sonner"
 import { validateEmail, sanitizeEmail, focusFirst } from "@/lib/validation"
+import { useCooldown, formatCooldown } from "@/lib/auth-errors"
 
 function LoginContent() {
   const searchParams = useSearchParams()
@@ -22,6 +23,7 @@ function LoginContent() {
   const [touched, setTouched] = useState<{ email?: boolean; password?: boolean }>({})
   const { login, isLoggedIn, isLoading: isAuthLoading, user, getRememberedEmail } = useAuth()
   const hasRedirectedRef = useRef(false)
+  const [cooldown, startCooldown] = useCooldown()
 
   // Load remembered email on mount
   useEffect(() => {
@@ -59,6 +61,7 @@ function LoginContent() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
+    if (loading || cooldown > 0) return
     const errs = validate()
     setErrors(errs)
     setTouched({ email: true, password: true })
@@ -72,11 +75,14 @@ function LoginContent() {
     let nextPath: string | null = null
 
     try {
-      const { error, isTutor, redirectPath } = await login(sanitizeEmail(email), password, undefined, remember)
+      const { error, errorKind, retryAfterSeconds, isTutor, redirectPath } = await login(sanitizeEmail(email), password, undefined, remember)
 
       if (error) {
         setServerError(error)
         toast.error("Login failed", { description: error })
+        if (errorKind === "rate_limit" && retryAfterSeconds) {
+          startCooldown(retryAfterSeconds)
+        }
         setLoading(false)
         return
       }
@@ -168,10 +174,10 @@ function LoginContent() {
               </Link>
             </div>
 
-            <button type="submit" disabled={!isFormValid || loading}
+            <button type="submit" disabled={!isFormValid || loading || cooldown > 0}
               className="mt-2 flex items-center justify-center gap-2 rounded-xl bg-primary px-4 py-3 text-sm font-semibold text-primary-foreground transition-all hover:bg-primary/90 hover:shadow-md active:scale-[0.98] disabled:pointer-events-none disabled:opacity-50">
               {loading && <Loader2 className="h-4 w-4 animate-spin" />}
-              {loading ? "Logging in..." : "Log In"}
+              {loading ? "Logging in..." : cooldown > 0 ? `Try again in ${formatCooldown(cooldown)}` : "Log In"}
             </button>
           </form>
 

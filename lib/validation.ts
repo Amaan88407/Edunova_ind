@@ -260,6 +260,7 @@ export function focusFirst(selectors: string[]) {
 export async function checkAvailability(input: { email?: string; phone?: string }): Promise<{
   emailAvailable?: boolean
   phoneAvailable?: boolean
+  emailOrphan?: boolean
 }> {
   try {
     const res = await fetch("/api/check-availability", {
@@ -272,8 +273,30 @@ export async function checkAvailability(input: { email?: string; phone?: string 
     return {
       emailAvailable: json.emailAvailable,
       phoneAvailable: json.phoneAvailable,
+      emailOrphan: json.emailOrphan,
     }
   } catch {
     return {}
+  }
+}
+
+/**
+ * Ask the server to remove an orphaned auth.users row whose profile row
+ * no longer exists. Used to recover emails that were manually deleted
+ * from the `profiles` table but still appear "already registered".
+ * Resolves to true only if the orphan was successfully cleared.
+ */
+export async function reclaimOrphanEmail(email: string): Promise<boolean> {
+  try {
+    const res = await fetch("/api/auth/reclaim-orphan", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email }),
+    })
+    if (!res.ok) return false
+    const json = await res.json()
+    return Boolean(json.reclaimed)
+  } catch {
+    return false
   }
 }

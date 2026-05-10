@@ -17,10 +17,13 @@ import {
   CheckCircle2,
   Camera,
   ArrowLeft,
+  Trash2,
+  Loader2,
 } from "lucide-react"
 import Link from "next/link"
 import { toast } from "sonner"
 import { ProfileSkeleton } from "@/components/skeletons/profile-skeleton"
+import { ProfilePhotoUploader } from "@/components/profile-photo-uploader"
 
 const supabase = createClient()
 
@@ -28,26 +31,15 @@ export default function ProfilePage() {
   const { user, isLoggedIn, isLoading: isAuthLoading, updateUser } = useAuth()
   const router = useRouter()
   const [editing, setEditing] = useState(false)
+  const [deleting, setDeleting] = useState(false)
+  const [confirmDelete, setConfirmDelete] = useState(false)
   const [saved, setSaved] = useState(false)
 
-  const photoInputRef = useRef<HTMLInputElement>(null)
   const [name, setName] = useState("")
   const [email, setEmail] = useState("")
   const [phone, setPhone] = useState("")
   const [city, setCity] = useState("")
   const [isLoading, setIsLoading] = useState(true)
-
-  const handlePhotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0]
-    if (!file) return
-    const reader = new FileReader()
-    reader.onloadend = () => {
-      const base64 = reader.result as string
-      updateUser({ profilePhoto: base64 })
-      toast.success("Profile photo updated!")
-    }
-    reader.readAsDataURL(file)
-  }
 
   useEffect(() => {
     if (!isAuthLoading && !isLoggedIn) {
@@ -102,6 +94,42 @@ export default function ProfilePage() {
     setTimeout(() => setSaved(false), 3000)
   }
 
+  const handleDeleteAccount = async () => {
+    if (!user?.id || deleting) return
+    setDeleting(true)
+    try {
+      const { data: sessionData } = await supabase.auth.getSession()
+      const accessToken = sessionData.session?.access_token
+      if (!accessToken) {
+        toast.error("Session expired. Please log in again.")
+        setDeleting(false)
+        return
+      }
+      const res = await fetch("/api/account/delete", {
+        method: "DELETE",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${accessToken}`,
+        },
+      })
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        toast.error("Could not delete account", {
+          description: json.error || "Please try again in a moment.",
+        })
+        setDeleting(false)
+        return
+      }
+      toast.success("Account deleted")
+      try { await supabase.auth.signOut() } catch { /* noop */ }
+      router.replace("/")
+    } catch (err: any) {
+      console.error("Delete account failed:", err)
+      toast.error("Network error", { description: "Please try again." })
+      setDeleting(false)
+    }
+  }
+
   const dashboardLink =
     user.role === "teacher" ? "/tutor-dashboard" : "/dashboard-parent"
 
@@ -126,36 +154,15 @@ export default function ProfilePage() {
         {/* Profile Header Card */}
         <div className="mb-8 rounded-2xl border border-border bg-card p-6 shadow-md animate-fade-in-up sm:p-8">
           <div className="flex flex-col items-center gap-6 sm:flex-row sm:items-start">
-            {/* Avatar */}
-            <div className="relative h-24 w-24 flex-shrink-0">
-              <div className="absolute inset-0 rounded-full bg-primary/10 ring-4 ring-primary/20" />
-              {user.profilePhoto ? (
-                <Image
-                  src={user.profilePhoto}
-                  alt={`${user.name} profile`}
-                  fill
-                  className="rounded-full object-cover"
-                />
-              ) : (
-                <div className="absolute inset-0 flex items-center justify-center">
-                  <User className="h-12 w-12 text-primary" />
-                </div>
-              )}
-              <input
-                ref={photoInputRef}
-                type="file"
-                accept=".jpg,.jpeg,.png"
-                className="hidden"
-                onChange={handlePhotoUpload}
+            {/* Avatar + photo uploader */}
+            <div className="flex-shrink-0">
+              <ProfilePhotoUploader
+                userId={user.id}
+                userName={user.name}
+                currentUrl={user.profilePhoto}
+                size={96}
+                onChange={(url) => updateUser({ profilePhoto: url })}
               />
-              <button
-                onClick={() => photoInputRef.current?.click()}
-                className="absolute -bottom-1 -right-1 flex h-8 w-8 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-md transition-transform hover:scale-110"
-                aria-label="Change profile photo"
-                type="button"
-              >
-                <Camera className="h-4 w-4" />
-              </button>
             </div>
 
             {/* Info */}
@@ -370,6 +377,49 @@ export default function ProfilePage() {
               <div className="mt-1 text-xs text-muted-foreground">Verification</div>
             </div>
           </div>
+        </div>
+
+        {/* Danger Zone */}
+        <div className="mt-8 rounded-2xl border border-destructive/30 bg-card p-6 shadow-md animate-fade-in-up animation-delay-300 sm:p-8">
+          <h2 className="mb-2 text-lg font-bold text-destructive">Danger Zone</h2>
+          <p className="mb-5 text-sm text-muted-foreground">
+            Permanently delete your account and all associated data. This action cannot be undone.
+          </p>
+          {!confirmDelete ? (
+            <button
+              type="button"
+              onClick={() => setConfirmDelete(true)}
+              className="inline-flex items-center gap-2 rounded-full border border-destructive/40 bg-destructive/5 px-5 py-2.5 text-sm font-semibold text-destructive transition hover:bg-destructive/10"
+            >
+              <Trash2 className="h-4 w-4" />
+              Delete Account
+            </button>
+          ) : (
+            <div className="rounded-xl border border-destructive/30 bg-destructive/5 p-4">
+              <p className="mb-4 text-sm font-medium text-foreground">
+                Are you sure? This will remove your profile, bookings, reviews, and login. You can register again later with the same email.
+              </p>
+              <div className="flex flex-wrap gap-3">
+                <button
+                  type="button"
+                  onClick={handleDeleteAccount}
+                  disabled={deleting}
+                  className="inline-flex items-center gap-2 rounded-full bg-destructive px-5 py-2.5 text-sm font-semibold text-destructive-foreground transition hover:opacity-90 disabled:opacity-60"
+                >
+                  {deleting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}
+                  {deleting ? "Deleting…" : "Yes, delete my account"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmDelete(false)}
+                  disabled={deleting}
+                  className="inline-flex items-center gap-2 rounded-full border border-border bg-background px-5 py-2.5 text-sm font-semibold text-foreground transition hover:bg-muted disabled:opacity-60"
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       </div>
     </div>

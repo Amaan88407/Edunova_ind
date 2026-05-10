@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation"
 import { useEffect, useState } from "react"
 import Link from "next/link"
 import { TutorAvatar } from "@/components/tutor-avatar"
+import { ProfilePhotoUploader } from "@/components/profile-photo-uploader"
 import {
 
 
@@ -30,7 +31,7 @@ import {
 const supabase = createClient()
 
 export default function TutorProfilePage() {
-  const { user, isLoggedIn, isLoading: isAuthLoading } = useAuth()
+  const { user, isLoggedIn, isLoading: isAuthLoading, updateUser } = useAuth()
   const router = useRouter()
   
   const [tutor, setTutor] = useState<any | null>(null)
@@ -221,11 +222,21 @@ export default function TutorProfilePage() {
             {/* Header Card */}
             <div className="overflow-hidden rounded-2xl border border-border bg-card shadow-sm animate-fade-in-up">
               <div className="flex flex-col gap-6 p-6 sm:flex-row sm:items-start sm:p-8">
-                {/* Avatar */}
-                <div className="relative flex h-32 w-32 shrink-0 items-center justify-center self-center overflow-hidden rounded-2xl bg-muted sm:h-40 sm:w-40 sm:self-start">
-                  <TutorAvatar src={tutor.image} name={tutor.name} size={160} />
+                {/* Avatar + upload */}
+                <div className="relative flex shrink-0 flex-col items-center gap-3 self-center sm:self-start">
+                  <ProfilePhotoUploader
+                    userId={user.id}
+                    userName={tutor.name || user.name}
+                    currentUrl={tutor.image || user.profilePhoto || null}
+                    size={144}
+                    syncTutorRow
+                    onChange={(url) => {
+                      setTutor((prev: any) => (prev ? { ...prev, image: url } : prev))
+                      updateUser({ profilePhoto: url })
+                    }}
+                  />
                   {tutor.isVerified && (
-                  <div className="absolute bottom-2 left-2 flex items-center gap-1 rounded-lg bg-primary/90 px-2 py-1 text-xs font-semibold text-primary-foreground backdrop-blur-sm">
+                    <div className="inline-flex items-center gap-1 rounded-lg bg-primary/90 px-2 py-1 text-xs font-semibold text-primary-foreground">
                       <ShieldCheck className="h-3 w-3" />
                       Verified
                     </div>

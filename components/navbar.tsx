@@ -6,6 +6,7 @@ import { GraduationCap, Menu, X, Bell, MessageCircle } from "lucide-react"
 import { useState, useEffect } from "react"
 import { usePathname, useRouter } from "next/navigation"
 import { VerificationBadge } from "@/components/verification-status"
+import { UserAvatar } from "@/components/user-avatar"
 
 
 export function Navbar() {
@@ -173,13 +174,15 @@ export function Navbar() {
           {isLoggedInMounted && (
             <Link
               href={isTeacher ? "/tutor-profile" : "/profile"}
-              className={`relative py-1 text-sm font-medium transition-colors after:absolute after:bottom-0 after:left-0 after:h-[2px] after:w-0 after:bg-primary after:transition-all hover:text-foreground hover:after:w-full ${
+              className={`relative inline-flex items-center gap-2 py-1 text-sm font-medium transition-colors after:absolute after:bottom-0 after:left-0 after:h-[2px] after:w-0 after:bg-primary after:transition-all hover:text-foreground hover:after:w-full ${
                 pathname === "/profile" || pathname === "/tutor-profile"
                   ? "text-foreground after:w-full"
                   : "text-muted-foreground"
               }`}
+              aria-label="Profile"
             >
-              Profile
+              <UserAvatar src={user?.profilePhoto} name={user?.name || "U"} size={28} />
+              <span>Profile</span>
             </Link>
           )}
 
@@ -363,13 +366,14 @@ export function Navbar() {
           {isLoggedInMounted && (
             <Link
               href={isTeacher ? "/tutor-profile" : "/profile"}
-              className={`rounded-lg px-3 py-3 text-sm font-medium transition-colors hover:bg-accent hover:text-foreground ${
+              className={`flex items-center gap-3 rounded-lg px-3 py-3 text-sm font-medium transition-colors hover:bg-accent hover:text-foreground ${
                 pathname === "/profile" || pathname === "/tutor-profile"
                   ? "bg-accent text-foreground"
                   : "text-muted-foreground"
               }`}
             >
-              Profile
+              <UserAvatar src={user?.profilePhoto} name={user?.name || "U"} size={28} />
+              <span>Profile</span>
             </Link>
           )}
 
