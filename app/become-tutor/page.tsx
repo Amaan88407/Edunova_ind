@@ -363,7 +363,7 @@ export default function BecomeTutorPage() {
                 <div className="flex flex-col gap-1.5">
                   <label className="text-sm font-medium text-foreground">Hourly Rate (₹)<RequiredMark /></label>
                   <div className="relative">
-                    <IndianRupee className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+                    <IndianRupee aria-hidden className="pointer-events-none absolute left-3 top-1/2 z-10 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
                     <input
                       type="number"
                       required

@@ -168,6 +168,34 @@
     transform: translateY(12px);
   }
 
+  /* ---------------------------------------------------------------- */
+  /* Input field stability                                            */
+  /* ---------------------------------------------------------------- */
+  /* Chrome / Edge / Safari paint a yellow background on autofilled   */
+  /* inputs that visually covers absolutely-positioned leading icons  */
+  /* and can flicker on focus. Neutralise that paint by extending the */
+  /* transition long enough that it never resolves while the user is  */
+  /* on the page, and matching the bg/text colour so it blends.       */
+  input:-webkit-autofill,
+  input:-webkit-autofill:hover,
+  input:-webkit-autofill:focus,
+  input:-webkit-autofill:active,
+  textarea:-webkit-autofill,
+  select:-webkit-autofill {
+    -webkit-box-shadow: 0 0 0 1000px var(--color-background) inset !important;
+    -webkit-text-fill-color: var(--color-foreground) !important;
+    caret-color: var(--color-foreground);
+    transition: background-color 9999s ease-in-out 0s,
+                color 9999s ease-in-out 0s;
+  }
+
+  /* Inputs and textareas should never animate dimensions on focus —  */
+  /* only colors. This stops the layout shift / placeholder jump some */
+  /* browsers introduce when ring-2 turns on.                         */
+  input, textarea, select {
+    transition-property: background-color, border-color, color, box-shadow;
+  }
+
   .page-enter-active {
     opacity: 1;
     transform: translateY(0);

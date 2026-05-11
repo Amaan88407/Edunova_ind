@@ -23,6 +23,7 @@ export interface Tutor {
   isVerified?: boolean
   featuredPlan?: "badge" | "top3" | "spotlight"
   verificationStatus?: "none" | "pending" | "approved" | "rejected"
+  showcaseImages?: string[]
 }
 
 export const tutors: Tutor[] = [

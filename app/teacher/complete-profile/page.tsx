@@ -23,6 +23,8 @@ import {
 } from "lucide-react"
 import Link from "next/link"
 import { RequiredMark, FieldHint, CharCounter } from "@/components/form-helpers"
+import { ProfilePhotoUploader } from "@/components/profile-photo-uploader"
+import { ShowcaseImagesUploader } from "@/components/showcase-images-uploader"
 
 const supabase = createClient()
 
@@ -39,8 +41,8 @@ export default function CompleteProfilePage() {
 
   // Form State
   const [name, setName] = useState("")
-  const [photoFile, setPhotoFile] = useState<File | null>(null)
-  const [photoUrl, setPhotoUrl] = useState("")
+  const [photoUrl, setPhotoUrl] = useState<string | null>(null)
+  const [showcaseImages, setShowcaseImages] = useState<string[]>([])
   const [city, setCity] = useState("")
   const [teachingMode, setTeachingMode] = useState("online")
   
@@ -70,7 +72,7 @@ export default function CompleteProfilePage() {
         // Fetch base profile
         setName(user.name || "")
         setCity(user.city || "")
-        setPhotoUrl(user.profilePhoto || "")
+        setPhotoUrl(user.profilePhoto || null)
 
         // Fetch tutor-specific data
         const { data } = await supabase.from("tutors").select("*").eq("user_id", user.id).maybeSingle()
@@ -86,7 +88,13 @@ export default function CompleteProfilePage() {
           setDaysAvailable(data.days_available || [])
           setTimeSlots(data.time_slots?.join(", ") || "")
           setDemoClass(data.demo_class || false)
-          setLanguages(data.languages_spoken?.join(", ") || "")
+          // Prefer the dedicated languages_spoken column; fall back to the legacy
+          // `languages` array so older rows continue to populate the form.
+          setLanguages(((data.languages_spoken && data.languages_spoken.length ? data.languages_spoken : data.languages) || []).join(", "))
+          setShowcaseImages(Array.isArray(data.showcase_images) ? data.showcase_images : [])
+          // If the tutor row missing avatar but profile has one, surface it.
+          if (!data.avatar && user.profilePhoto) setPhotoUrl(user.profilePhoto)
+          else if (data.avatar) setPhotoUrl(data.avatar)
         }
       }
       setIsLoading(false)
@@ -104,29 +112,21 @@ export default function CompleteProfilePage() {
     setIsSaving(true)
 
     try {
-      let avatarUrl = photoUrl
-      if (photoFile) {
-        const ext = (photoFile.name.split(".").pop() || "jpg").toLowerCase()
-        const path = `${user.id}/avatar-${Date.now()}.${ext}`
-        const { error: uploadError } = await supabase.storage
-          .from("profile-images")
-          .upload(path, photoFile, {
-            contentType: photoFile.type || "image/jpeg",
-            cacheControl: "3600",
-            upsert: false,
-          })
-        if (!uploadError) {
-          const { data } = supabase.storage.from("profile-images").getPublicUrl(path)
-          avatarUrl = data.publicUrl
-        }
-      }
+      // Photo is uploaded immediately by ProfilePhotoUploader and the URL
+      // is already saved to both `profiles.avatar` and `tutors.avatar`,
+      // so we only need to forward the latest URL for the rest of the
+      // payload below.
+      const avatarUrl = photoUrl ?? null
 
-      // Update Public Profile
-      await supabase.from("profiles").update({
-        name,
-        city,
-        avatar: avatarUrl
-      }).eq("id", user.id)
+      // Update public profile (name + city). Surface errors to the user.
+      const { error: profileErr } = await supabase
+        .from("profiles")
+        .update({ name, city, avatar: avatarUrl })
+        .eq("id", user.id)
+      if (profileErr) {
+        toast.error("Couldn't save profile", { description: profileErr.message })
+        return
+      }
 
       // Format arrays safely
       const formattedSubjects = subjects.split(",").map(s => s.trim()).filter(Boolean)
@@ -134,7 +134,7 @@ export default function CompleteProfilePage() {
       const formattedSlots = timeSlots.split(",").map(t => t.trim()).filter(Boolean)
       const formattedLangs = languages.split(",").map(l => l.trim()).filter(Boolean)
 
-      const tutorPayload = {
+      const tutorPayload: Record<string, any> = {
         user_id: user.id,
         name,
         city,
@@ -149,14 +149,31 @@ export default function CompleteProfilePage() {
         days_available: daysAvailable,
         time_slots: formattedSlots,
         demo_class: demoClass,
-        languages_spoken: formattedLangs
+        // Mirror to both columns so legacy code (which reads `languages`)
+        // and the new code (which reads `languages_spoken`) stay in sync.
+        languages: formattedLangs,
+        languages_spoken: formattedLangs,
+        showcase_images: showcaseImages,
       }
 
+      let tutorErr: any = null
+      let resolvedTutorId = tutorId
       if (tutorId) {
-        await supabase.from("tutors").update(tutorPayload).eq("id", tutorId)
+        const res = await supabase.from("tutors").update(tutorPayload).eq("id", tutorId)
+        tutorErr = res.error
       } else {
-        await supabase.from("tutors").insert(tutorPayload)
+        const res = await supabase.from("tutors").insert(tutorPayload).select("id").maybeSingle()
+        tutorErr = res.error
+        if (res.data?.id) {
+          resolvedTutorId = res.data.id
+          setTutorId(res.data.id)
+        }
       }
+      if (tutorErr) {
+        toast.error("Couldn't save tutor profile", { description: tutorErr.message })
+        return
+      }
+      void resolvedTutorId
 
       setSaveSuccess(true)
       setTimeout(() => {
@@ -203,40 +220,21 @@ export default function CompleteProfilePage() {
               <div className="sm:col-span-2">
                 <label className="mb-2 block text-sm font-medium text-foreground text-center">Profile Photo</label>
                 <div className="flex justify-center">
-                  <label className="relative flex h-24 w-24 cursor-pointer items-center justify-center overflow-hidden rounded-full border-2 border-dashed border-border bg-muted transition-colors hover:border-primary">
-                    {photoFile ? (
-                      <img src={URL.createObjectURL(photoFile)} alt="Preview" className="h-full w-full object-cover" />
-                    ) : photoUrl ? (
-                      <img src={photoUrl} alt="Current" className="h-full w-full object-cover" />
-                    ) : (
-                      <User className="h-8 w-8 text-muted-foreground" />
-                    )}
-                    <div className="absolute inset-0 flex items-center justify-center bg-black/40 opacity-0 transition-opacity hover:opacity-100">
-                      <Upload className="h-5 w-5 text-white" />
-                    </div>
-                    <input type="file" className="hidden" accept="image/png,image/jpeg,image/webp" onChange={(e) => {
-                      const f = e.target.files?.[0]
-                      if (!f) return
-                      if (!["image/png","image/jpeg","image/jpg","image/webp"].includes(f.type)) {
-                        toast.error("Profile photo must be PNG, JPG, or WebP")
-                        e.target.value = ""
-                        return
-                      }
-                      if (f.size > 5 * 1024 * 1024) {
-                        toast.error("Profile photo must be 5 MB or less")
-                        e.target.value = ""
-                        return
-                      }
-                      setPhotoFile(f)
-                    }} />
-                  </label>
+                  <ProfilePhotoUploader
+                    userId={user!.id}
+                    userName={name || user?.name || "Tutor"}
+                    currentUrl={photoUrl}
+                    size={112}
+                    syncTutorRow
+                    onChange={(url) => setPhotoUrl(url)}
+                  />
                 </div>
               </div>
 
               <div className="flex flex-col gap-2">
                 <label className="text-sm font-medium text-foreground">Full Name<RequiredMark /></label>
                 <div className="relative">
-                  <User className="absolute left-3 top-3 h-4 w-4 text-muted-foreground" />
+                  <User aria-hidden className="pointer-events-none absolute left-3 top-3 z-10 h-4 w-4 text-muted-foreground" />
                   <input required type="text" value={name || ""} onChange={(e) => setName(e.target.value)} className="w-full rounded-xl border border-input bg-background py-2.5 pl-10 pr-4 text-sm text-foreground outline-none focus:border-primary focus:ring-2 focus:ring-ring/20" />
                 </div>
               </div>
@@ -244,7 +242,7 @@ export default function CompleteProfilePage() {
               <div className="flex flex-col gap-2">
                 <label className="text-sm font-medium text-foreground">City<RequiredMark /></label>
                 <div className="relative">
-                  <MapPin className="absolute left-3 top-3 h-4 w-4 text-muted-foreground" />
+                  <MapPin aria-hidden className="pointer-events-none absolute left-3 top-3 z-10 h-4 w-4 text-muted-foreground" />
                   <input required type="text" value={city || ""} onChange={(e) => setCity(e.target.value)} className="w-full rounded-xl border border-input bg-background py-2.5 pl-10 pr-4 text-sm text-foreground outline-none focus:border-primary focus:ring-2 focus:ring-ring/20" />
                 </div>
               </div>
@@ -252,7 +250,7 @@ export default function CompleteProfilePage() {
               <div className="sm:col-span-2 flex flex-col gap-2">
                 <label className="text-sm font-medium text-foreground">Teaching Mode<RequiredMark /></label>
                 <div className="relative">
-                  <Monitor className="absolute left-3 top-3 h-4 w-4 text-muted-foreground" />
+                  <Monitor aria-hidden className="pointer-events-none absolute left-3 top-3 z-10 h-4 w-4 text-muted-foreground" />
                   <select value={teachingMode} onChange={(e) => setTeachingMode(e.target.value)} className="w-full appearance-none rounded-xl border border-input bg-background py-2.5 pl-10 pr-4 text-sm text-foreground outline-none focus:border-primary focus:ring-2 focus:ring-ring/20">
                     <option value="online">Online only</option>
                     <option value="offline">Offline / In-person</option>
@@ -273,7 +271,7 @@ export default function CompleteProfilePage() {
               <div className="sm:col-span-2 flex flex-col gap-2">
                 <label className="text-sm font-medium text-foreground">Subjects / Skills Taught<RequiredMark /></label>
                 <div className="relative">
-                  <BookOpen className="absolute left-3 top-3 h-4 w-4 text-muted-foreground" />
+                  <BookOpen aria-hidden className="pointer-events-none absolute left-3 top-3 z-10 h-4 w-4 text-muted-foreground" />
                   <input required type="text" value={subjects || ""} onChange={(e) => setSubjects(e.target.value)} placeholder="e.g. Mathematics, Physics, React" className="w-full rounded-xl border border-input bg-background py-2.5 pl-10 pr-4 text-sm text-foreground outline-none focus:border-primary focus:ring-2 focus:ring-ring/20" />
                 </div>
                 <p className="text-xs text-muted-foreground">Separate multiple subjects with commas.</p>
@@ -310,14 +308,14 @@ export default function CompleteProfilePage() {
               <div className="flex flex-col gap-2">
                 <label className="text-sm font-medium text-foreground">Hourly Fee (₹)<RequiredMark /></label>
                 <div className="relative">
-                  <IndianRupee className="absolute left-3 top-3 h-4 w-4 text-muted-foreground" />
+                  <IndianRupee aria-hidden className="pointer-events-none absolute left-3 top-3 z-10 h-4 w-4 text-muted-foreground" />
                   <input required type="number" min="0" value={hourlyFee || ""} onChange={(e) => setHourlyFee(e.target.value)} className="w-full rounded-xl border border-input bg-background py-2.5 pl-10 pr-4 text-sm text-foreground outline-none focus:border-primary focus:ring-2 focus:ring-ring/20" />
                 </div>
               </div>
               <div className="flex flex-col gap-2">
                 <label className="text-sm font-medium text-foreground">Monthly Fee (₹) [Optional]</label>
                 <div className="relative">
-                  <IndianRupee className="absolute left-3 top-3 h-4 w-4 text-muted-foreground" />
+                  <IndianRupee aria-hidden className="pointer-events-none absolute left-3 top-3 z-10 h-4 w-4 text-muted-foreground" />
                   <input type="number" min="0" value={monthlyFee || ""} onChange={(e) => setMonthlyFee(e.target.value)} className="w-full rounded-xl border border-input bg-background py-2.5 pl-10 pr-4 text-sm text-foreground outline-none focus:border-primary focus:ring-2 focus:ring-ring/20" />
                 </div>
               </div>
@@ -350,7 +348,7 @@ export default function CompleteProfilePage() {
               <div className="flex flex-col gap-2">
                 <label className="text-sm font-medium text-foreground">Time Slots Taught</label>
                 <div className="relative">
-                  <Clock className="absolute left-3 top-3 h-4 w-4 text-muted-foreground" />
+                  <Clock aria-hidden className="pointer-events-none absolute left-3 top-3 z-10 h-4 w-4 text-muted-foreground" />
                   <input type="text" value={timeSlots || ""} onChange={(e) => setTimeSlots(e.target.value)} placeholder="e.g. 4 PM - 6 PM, Morning sessions" className="w-full rounded-xl border border-input bg-background py-2.5 pl-10 pr-4 text-sm text-foreground outline-none focus:border-primary focus:ring-2 focus:ring-ring/20" />
                 </div>
                 <p className="text-xs text-muted-foreground">Separate multiple slots with commas.</p>
@@ -376,11 +374,28 @@ export default function CompleteProfilePage() {
               <div className="flex flex-col gap-2">
                 <label className="text-sm font-medium text-foreground">Languages Spoken<RequiredMark /></label>
                 <div className="relative">
-                  <Globe className="absolute left-3 top-3 h-4 w-4 text-muted-foreground" />
+                  <Globe aria-hidden className="pointer-events-none absolute left-3 top-3 z-10 h-4 w-4 text-muted-foreground" />
                   <input type="text" value={languages || ""} onChange={(e) => setLanguages(e.target.value)} placeholder="e.g. English, Hindi, Spanish" className="w-full rounded-xl border border-input bg-background py-2.5 pl-10 pr-4 text-sm text-foreground outline-none focus:border-primary focus:ring-2 focus:ring-ring/20" />
                 </div>
               </div>
             </div>
+          </div>
+
+          {/* 6. Skill Showcase */}
+          <div className="rounded-2xl border border-border bg-card p-6 shadow-sm sm:p-8 animate-fade-in-up animation-delay-500">
+            <h2 className="text-lg font-bold text-foreground mb-2 flex items-center gap-2">
+              <span className="flex h-6 w-6 items-center justify-center rounded-full bg-primary/10 text-xs text-primary">6</span>
+              Skill Showcase (Optional)
+            </h2>
+            <p className="mb-5 text-sm text-muted-foreground">
+              Showcase your teaching setup, certificates, achievements, artwork, or any photos that demonstrate your expertise. These will be visible on your public profile.
+            </p>
+            <ShowcaseImagesUploader
+              userId={user!.id}
+              tutorId={tutorId}
+              value={showcaseImages}
+              onChange={setShowcaseImages}
+            />
           </div>
 
           <div className="flex items-center justify-end gap-4 border-t border-border pt-6">

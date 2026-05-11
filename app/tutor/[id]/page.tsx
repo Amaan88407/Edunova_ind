@@ -75,6 +75,7 @@ function TutorProfileContent() {
         .from("tutors")
         .select(`
           *,
+          profile:profiles!tutors_user_id_fkey ( avatar, name ),
           reviews (
             id,
             rating,
@@ -97,6 +98,14 @@ function TutorProfileContent() {
       }
 
       if (data && data.verification_status === "approved") {
+        // Prefer the avatar saved on the tutor row, fall back to the
+        // profile avatar so newly uploaded photos always render even if
+        // the tutor row hasn't been re-synced yet.
+        const tutorAvatarUrl = (data.avatar && String(data.avatar).startsWith("http"))
+          ? data.avatar
+          : (data.profile?.avatar && String(data.profile.avatar).startsWith("http"))
+            ? data.profile.avatar
+            : ""
         setTutor({
           id: data.id,
           userId: data.user_id,
@@ -105,7 +114,8 @@ function TutorProfileContent() {
           experience: data.experience || "0 years",
           fees: data.hourly_rate ? `${data.hourly_rate}/hr` : "0/hr",
           city: data.city,
-          image: data.avatar || `/tutors/tutor-1.jpg`,
+          image: tutorAvatarUrl || `/tutors/tutor-1.jpg`,
+          showcaseImages: Array.isArray(data.showcase_images) ? data.showcase_images : [],
           description: data.description,
           rating: Number(data.rating) || 0,
           reviewCount: Number(data.review_count) || 0,
@@ -581,6 +591,46 @@ function TutorProfileContent() {
 
           {/* Divider */}
           <div className="border-t border-border" />
+
+          {/* Divider */}
+          <div className="border-t border-border" />
+
+          {/* Skill Showcase Gallery */}
+          {Array.isArray(tutor?.showcaseImages) && tutor.showcaseImages.length > 0 && (
+            <>
+              <div className="p-6 sm:p-8">
+                <div className="mb-5 flex items-center gap-2">
+                  <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-primary/10 text-primary">
+                    <BookOpen className="h-4 w-4" />
+                  </span>
+                  <h2 className="text-lg font-bold tracking-tight text-foreground">
+                    Skill Showcase
+                    <span className="ml-2 font-medium text-muted-foreground">({tutor.showcaseImages.length})</span>
+                  </h2>
+                </div>
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4">
+                  {tutor.showcaseImages.map((url: string, idx: number) => (
+                    <a
+                      key={`${url}-${idx}`}
+                      href={url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="group relative aspect-square overflow-hidden rounded-xl border border-border bg-muted"
+                    >
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
+                        src={url}
+                        alt={`${tutorName} showcase ${idx + 1}`}
+                        loading="lazy"
+                        className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
+                      />
+                    </a>
+                  ))}
+                </div>
+              </div>
+              <div className="border-t border-border" />
+            </>
+          )}
 
           {/* Reviews Section */}
           <div className="p-6 sm:p-8">

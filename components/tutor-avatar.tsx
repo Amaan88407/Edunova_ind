@@ -43,9 +43,13 @@ interface TutorAvatarProps {
 export function TutorAvatar({ src, name, size = 80, className = "" }: TutorAvatarProps) {
   const [hasError, setHasError] = useState(false)
   const safeName = typeof name === "string" && name.trim() ? name : "Tutor"
-  const safeSrc = typeof src === "string" ? src : ""
+  const safeSrc = typeof src === "string" ? src.trim() : ""
+  // Treat non-remote URLs (the legacy `/tutors/tutor-N.jpg` placeholders
+  // and any blank/relative value) as "no real image" so we always fall
+  // back to a coloured initials avatar instead of a broken <Image>.
+  const isRemote = /^https?:\/\//i.test(safeSrc)
 
-  if (hasError || !safeSrc || safeSrc.startsWith("/tutors/")) {
+  if (hasError || !safeSrc || !isRemote) {
     const colorClass = getColorForName(safeName)
     const initials = getInitials(safeName)
     const fontSize = size < 48 ? "text-sm" : size < 80 ? "text-lg" : "text-2xl"
@@ -71,6 +75,8 @@ export function TutorAvatar({ src, name, size = 80, className = "" }: TutorAvata
       className={`rounded-full object-cover ${className}`}
       style={{ width: size, height: size, minWidth: size, minHeight: size }}
       onError={() => setHasError(true)}
+      unoptimized
+      loading="lazy"
     />
   )
 }

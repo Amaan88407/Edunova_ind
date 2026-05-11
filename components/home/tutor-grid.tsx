@@ -33,26 +33,40 @@ export function TutorGrid() {
   useEffect(() => {
     const fetchTutors = async () => {
       setIsLoading(true)
-      const { data, error } = await supabase.from("tutors").select("*").eq("verification_status", "approved")
+      const { data, error } = await supabase
+        .from("tutors")
+        .select("*, profile:profiles!tutors_user_id_fkey(avatar)")
+        .eq("verification_status", "approved")
       if (data) {
-        const mappedTutors = data.map((t: any) => ({
-          id: t.id,
-          user_id: t.user_id,
-          name: t.name,
-          subjects: t.subjects_or_skills || [],
-          experience: t.experience || "0 years",
-          fees: t.hourly_rate ? `${t.hourly_rate}/hr` : "0/hr",
-          city: t.city,
-          image: t.avatar || `/tutors/tutor-${Math.floor(Math.random() * 6) + 1}.jpg`,
-          rating: Number(t.rating) || 0,
-          reviewCount: Number(t.review_count) || 0,
-          topRated: Number(t.rating) >= 4.8,
-          mode: "both" as const,
-          isFeatured: !!t.featured,
-          isVerified: !!t.verified,
-          verificationStatus: t.verification_status || "pending",
-          reviews: []
-        }))
+        const mappedTutors = data.map((t: any) => {
+          // Prefer the avatar saved on the tutor row, but fall back to
+          // the user's profile avatar so newly uploaded photos always
+          // display even if the tutors row hasn't been re-synced yet.
+          const realPhoto = (t.avatar && String(t.avatar).startsWith("http"))
+            ? t.avatar
+            : (t.profile?.avatar && String(t.profile.avatar).startsWith("http"))
+              ? t.profile.avatar
+              : `/tutors/tutor-${Math.floor(Math.random() * 6) + 1}.jpg`
+          return ({
+            id: t.id,
+            user_id: t.user_id,
+            name: t.name,
+            subjects: t.subjects_or_skills || [],
+            experience: t.experience || "0 years",
+            fees: t.hourly_rate ? `${t.hourly_rate}/hr` : "0/hr",
+            city: t.city,
+            image: realPhoto,
+            rating: Number(t.rating) || 0,
+            reviewCount: Number(t.review_count) || 0,
+            topRated: Number(t.rating) >= 4.8,
+            mode: (t.teaching_mode || "both") as any,
+            isFeatured: !!t.featured,
+            isVerified: !!t.verified,
+            verificationStatus: t.verification_status || "pending",
+            reviews: [],
+            showcaseImages: Array.isArray(t.showcase_images) ? t.showcase_images : [],
+          })
+        })
         setTutors(mappedTutors)
       }
       setIsLoading(false)
